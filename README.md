@@ -19,6 +19,38 @@ ASRProgram delivers an end-to-end pipeline that converts audio inputs into word-
 - <!-- Purpose: Bullet 3 Chinese -->提供可拓展的后端接口，便于接入自定义推理服务或云端 API。
 - <!-- Purpose: Bullet 4 English -->Includes reproducible smoke tests and metrics-ready logging, enabling fast validation in CI/CD pipelines.
 
+<!-- Purpose: Summarize the entire project with environment, stack, history, and entrypoints -->
+## 📚 全项目总结 / Project Summary
+
+### 📌 项目定位 / What This Repo Delivers
+- 专注“批量音频 ➜ 词级时间戳 JSON”这一闭环流程，覆盖配置加载、后端推理、并发调度、产物落盘与 Manifest 追踪。【F:src/asr/pipeline.py†L134-L506】【F:src/utils/config.py†L1-L180】
+- 通过 CLI、Python API 与脚本三种入口形态，让初学者、自动化脚本与云端任务均可快速复用现成能力。【F:src/cli/main.py†L1-L205】【F:tools/asr_quickstart.py†L1-L160】
+- 设计之初即面向真实部署：支持断点续跑、文件锁、速率限制、指标导出与 JSON Schema 校验，便于运维与质量保障。【F:src/asr/pipeline.py†L320-L733】【F:schemas/words.schema.json†L1-L200】
+
+### 🧱 技术栈 / Tech Stack
+- **语言**：Python 3.10+（兼容 Windows / macOS / Linux）。
+- **核心依赖**：`faster-whisper`（GPU/CPU 推理）、`numpy`（数值计算）、`soundfile`（音频解码）、`tqdm`（进度展示）、`PyYAML`（配置解析）、`requests`（网络下载）。【F:requirements.txt†L1-L6】
+- **可选组件**：`whisper.cpp` 二进制、`ffmpeg`（由脚本检测安装）、Hugging Face Hub Token（访问受限模型时）。【F:config/default.yaml†L1-L80】【F:scripts/auto_transcribe.sh†L1-L160】
+- **测试工具**：`pytest`、自定义 smoke test 脚本、JSON Schema 校验器，保障关键路径稳定性。【F:tests/test_pipeline_outputs.py†L1-L220】【F:scripts/smoke_test.sh†L1-L80】
+
+### 🖥️ 环境准备清单 / Environment Checklist
+1. 安装 Python 3.10 及以上版本，确认 `python --version` 输出正确。（Windows 需勾选 “Add Python to PATH”。）
+2. 建议准备 `ffmpeg`、`git` 与虚拟环境管理工具（venv/conda），便于音频处理与依赖隔离。
+3. GPU 用户需安装对应 CUDA 驱动；CPU 场景可使用 `int8` 推理配置，最低 8GB 内存、建议 16GB 以上。【F:config/default.yaml†L64-L114】
+4. 若模型仓库提示 401/403，请在 Hugging Face 申请 Read Token 并配置 `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` 环境变量。【F:README.md†L109-L152】
+
+### 🔁 Prompt 迭代里程碑 / Prompt Iteration Timeline
+- **Round 1-2**：搭建仓库骨架与环境自检脚本，确立 CLI + 配置 + dummy 后端的基础框架。【F:CHANGELOG.md†L10-L34】
+- **Round 3-5**：引入 faster-whisper 占位实现、输出 Schema、原子写入与 Manifest；强化 I/O 规范与错误处理。【F:src/asr/pipeline.py†L134-L506】【F:src/utils/manifest.py†L1-L78】
+- **Round 6-8**：完成并发线程池、重试逻辑、指标收集与速率限制器，适配批量任务与 fail-fast 需求。【F:src/utils/concurrency.py†L1-L220】【F:src/asr/pipeline.py†L700-L1015】
+- **Round 9-11**：补齐文件锁、哈希校验、Manifest 索引与 Ubuntu CPU profile，确保云端部署稳定；`pipeline.run` 升级为完整批处理引擎。【F:src/asr/pipeline.py†L266-L733】【F:config/default.yaml†L1-L120】
+- **Round 12-13**：CLI 支持 Tee 日志、配置快照、自动 profile 选择，quickstart 脚本面向零交互用户；修复 Linux/Windows 兼容性问题并完善 README。【F:src/cli/main.py†L1-L205】【F:scripts/run_transcribe.sh†L1-L200】
+
+### 🚪 入口速览 / Entrypoints at a Glance
+- `python -m src.cli.main`：正式 CLI，支持全部配置项与日志选项。【F:src/cli/main.py†L1-L205】
+- `python tools/asr_quickstart.py`：零交互向导脚本，自动下载模型并执行固定配置。
+- `TranscriptionRunner` Python API：在自定义脚本中复用批量转写能力。【F:tools/asr_quickstart.py†L80-L160】
+
 <!-- Purpose: Outline quickstart section -->
 ## 🚀 快速开始 / Quick Start
 <!-- Purpose: Provide zero-to-one prerequisites for beginners -->
@@ -77,6 +109,52 @@ python -m src.cli.main \
 - <!-- Purpose: Word JSON explanation -->`out/*.words.json`：词级时间戳及置信度。
 - <!-- Purpose: Segment JSON explanation -->`out/*.segments.json`：段级转写（可选）。
 - <!-- Purpose: Manifest explanation -->`out/_manifest.jsonl`：处理记录、哈希与性能信息。
+
+<!-- Purpose: Provide an end-to-end beginner friendly walkthrough -->
+## 🔄 程序运行全流程（零基础详解） / Full Execution Walkthrough
+
+以下步骤帮助零基础读者理解“运行一条命令”时，程序在内部完成了哪些事情，以及每一步由哪些函数负责：
+
+1. **启动 CLI（命令入口）**
+   - 运行 `python -m src.cli.main` 会触发 `main()`，先构建 `argparse` 解析器、声明全部参数，再解析用户输入。【F:src/cli/main.py†L41-L206】【F:src/cli/main.py†L279-L344】
+   - `--set`、`--profile`、`--tee-log` 等参数也在此阶段被处理，同时为 Linux 自动套用 `ubuntu-cpu-quality` profile 以提升体验。【F:src/cli/main.py†L320-L371】
+
+2. **分层合并配置**
+   - `_build_cli_overrides` 会把命令行显式传入的键值转成字典；`parse_cli_set_items` 则把 `--set runtime.device=gpu` 一类字符串解析成嵌套结构。【F:src/cli/main.py†L209-L276】【F:src/utils/config.py†L329-L343】
+   - `load_and_merge_config` 依次合并 `config/default.yaml`、可选用户文件、Profile、环境变量与 CLI，形成一份带来源追踪的最终配置；随后 `render_effective_config`、`save_config` 可用于打印或保存快照。【F:src/utils/config.py†L346-L420】【F:src/cli/main.py†L326-L341】
+   - 期间会执行 `_normalize_config`、`_validate_config`，确保路径被规范化、关键字段合法，如 `num_workers>=1`、`backend` 在白名单内。【F:src/utils/config.py†L180-L327】
+
+3. **初始化日志与进度展示**
+   - CLI 先用标准库 `logging` 初始化控制台与可选文件句柄，再调用 `get_logger` 创建结构化日志器，支持 `human` 与 `jsonl` 两种格式、采样率、tee 日志与强制 flush。【F:src/cli/main.py†L285-L357】【F:src/cli/main.py†L344-L357】
+   - 进度条是否启用取决于 `--no-progress` 与终端是否为 TTY；若是批处理/远程环境会自动降级为纯文本进度。【F:src/cli/main.py†L353-L357】
+
+4. **调用核心管线**
+   - CLI 完成前置准备后调用 `pipeline.run(config=..., logger=..., disable_progress=...)`，真正的业务流程由 `_run_impl` 执行；若发生异常则写日志并返回错误码。【F:src/cli/main.py†L372-L377】【F:src/asr/pipeline.py†L636-L690】
+
+5. **整理运行配置与日志上下文**
+   - `_run_impl` 会深拷贝配置、应用覆盖层、填充默认值，最后得出输入路径、输出目录、后端、并发数、重试次数、速率限制等关键参数。【F:src/asr/pipeline.py†L688-L846】
+   - 它同时创建结构化日志器、生成 Trace ID、初始化 `MetricsSink` 与 `PhaseTimer`，为后续阶段统计耗时与吞吐量。【F:src/asr/pipeline.py†L854-L911】
+
+6. **扫描音频与准备任务**
+   - `_scan_audio_inputs` 递归遍历输入路径，只留下允许的音频扩展名；随后为每个文件构造 `PipelineTask`，预先规划输出路径、错误日志与锁文件。【F:src/asr/pipeline.py†L133-L207】【F:src/asr/pipeline.py†L917-L940】
+   - Manifest 如已存在会提前加载索引，以便判断历史记录、哈希与跳过策略。【F:src/asr/pipeline.py†L895-L910】
+
+7. **实例化后端与上下文**
+   - `create_transcriber` 根据配置加载 faster-whisper 或 whisper.cpp；`TaskContext` 则把后端实例、日志器、指标收集器、锁超时等共享信息打包给线程池。【F:src/asr/pipeline.py†L911-L934】【F:src/asr/pipeline.py†L88-L121】
+
+8. **并发调度与限流**
+   - `run_with_threadpool` 负责把 `PipelineTask` 列表分发给线程池，内建令牌桶限流、fail-fast、异常回传逻辑；它依赖 `RateLimiter` 与 `RetryError` 等工具确保批处理稳定。【F:src/utils/concurrency.py†L33-L205】
+   - 每个线程执行 `_process_one`：获取文件锁、按需清理临时文件、判断是否跳过、计算 SHA-256、调用 `_transcribe_and_write_once`，并在 Manifest 记录状态。【F:src/asr/pipeline.py†L266-L633】
+
+9. **转写、写文件与重试**
+   - `_transcribe_and_write_once` 会调用后端的 `transcribe_file`，修正词级时间戳顺序、组装段级/词级 JSON，再用 `atomic_write_json` 原子落盘，必要时探测音频时长。【F:src/asr/pipeline.py†L173-L306】
+   - 若后端或写盘出现暂时性错误，则借助 `retry` 装饰器与 `TransientTaskError` 触发重试；不可恢复错误则以 `FatalTaskError` 形式写入错误日志。【F:src/utils/concurrency.py†L34-L93】【F:src/asr/pipeline.py†L124-L316】
+
+10. **收尾统计与产物**
+    - 所有任务完成后，`_run_impl` 汇总成功/失败/跳过数量、重试次数、耗时、输出文件列表与 Manifest 路径，并通过 `print_summary`（由日志模块提供）格式化结果。【F:src/asr/pipeline.py†L940-L1032】
+    - 若配置了指标导出或 Tee 日志，此阶段会额外写入 CSV/JSONL 指标与完整日志，最终将摘要字典返回给调用方（CLI 或 Python API）。【F:src/asr/pipeline.py†L955-L1032】【F:src/utils/logging.py†L24-L138】
+
+掌握以上链路后，可以轻松扩展：例如增加自定义后端（实现 `create_transcriber` 扩展点）、调整 `TaskContext` 字段实现新功能，或在 `run_with_threadpool` 之外封装调度策略。
 
 <!-- Purpose: Introduce dedicated large-v2 workflow section -->
 ## 🎯 Whisper large-v2 中文零交互流程
